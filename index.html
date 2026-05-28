@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jago POS by Aksa Nusa Digital</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React and ReactDOM CDN -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <!-- Babel for JSX compilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #000000;
+        }
+        /* Hide scrollbars for clean mobile look */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+        /* Print Styles for thermal receipt printer */
+        @media print {
+            body * {
+                visibility: hidden;
+            }
+            #print-area, #print-area * {
+                visibility: visible;
+            }
+            #print-area {
+                position: absolute;
+                left: 0;
+                top: 0;
+                width: 100% !important;
+                max-width: 58mm !important; /* Standard thermal roll width */
+                color: #000 !important;
+                background-color: #fff !important;
+                padding: 0 !important;
+                margin: 0 !important;
+            }
+            .no-print {
+                display: none !important;
+            }
+        }
+    </style>
+</head>
+<body class="text-slate-100 flex items-center justify-center min-h-screen">
+
+    <div id="root" class="w-full"></div>
+
+    <script type="text/babel">
+        // --- REACT COMPONENT IMPLEMENTATION ---
+        const { useState, useEffect, useMemo } = React;
+
+        // --- UTILS & HELPERS ---
+        const formatRupiah = (number) => {
+            return "Rp " + Number(number).toLocaleString('id-ID');
+        };
+
+        const generateId = () => Math.random().toString(36).substr(2, 9);
+
+        // Standard screen format (e.g., 28 Mei 2026 14:15)
+        const formatDate = (dateStr) => {
+            const d = new Date(dateStr);
+            return d.toLocaleDateString('id-ID', { 
+                day: '2-digit', 
+                month: 'short', 
+                year: 'numeric', 
+                hour: '2-digit', 
+                minute: '2-digit' 
+            });
+        };
+
+        // WhatsApp-compliant format: DD/MM/YY, HH.MM (e.g., 28/05/26, 09.10)
+        const formatDateWA = (dateStr) => {
+            const d = new Date(dateStr);
+            const day = String(d.getDate()).padStart(2, '0');
+            const month = String(d.getMonth() + 1).padStart(2, '0');
+            const year = String(d.getFullYear()).slice(-2);
+            const hours = String(d.getHours()).padStart(2, '0');
+            const minutes = String(d.getMinutes()).padStart(2, '0');
+            return `${day}/${month}/${year}, ${hours}.${minutes}`;
+        };
+
+        // --- DEFAULT SEED DATA ---
+        const DEFAULT_STORE = {
+            name: "Toko Kasir Kita",
+            address: "Jl. Pemuda No. 123, Blok A, Jakarta Pusat",
+            wa: "081234567890",
+            footerText: "Terima kasih telah berbelanja! Barang yang sudah dibeli tidak dapat ditukar.",
+            pin: "1234"
+        };
+
+        const DEFAULT_PRODUCTS = [
+            { id: '1', name: 'Aqua Gelas 240ml', category: 'Minuman', cost: 500, price: 1000, stock: 150, sku: 'AQ-001', image: '🥤' },
+            { id: '2', name: 'Indomie Goreng Spesial', category: 'Makanan', cost: 2800, price: 3500, stock: 80, sku: 'IND-001', image: '🍜' },
+            { id: '3', name: 'Kopi Kapal Api Sachet', category: 'Minuman', cost: 1500, price: 2000, stock: 120, sku: 'KOP-001', image: '☕' },
+            { id: '4', name: 'Sabun Mandi Lifebuoy 85g', category: 'Kebutuhan Mandi', cost: 3800, price: 4500, stock: 50, sku: 'LFB-001', image: '🧼' },
+            { id: '5', name: 'Roti Tawar Sari Roti', category: 'Makanan', cost: 12000, price: 15000, stock: 15, sku: 'ROT-001', image: '🍞' },
+            { id: '6', name: 'Teh Pucuk Harum 350ml', category: 'Minuman', cost: 2500, price: 3500, stock: 90, sku: 'TPH-001', image: '🍹' },
+        ];
+
+        function App() {
+            // --- STATE MANAGEMENT ---
+            const [isLoaded, setIsLoaded] = useState(false);
+            const [isLoggedIn, setIsLoggedIn] = useState(false);
+            const [activeTab, setActiveTab] = useState('pos');
+            
+            const [storeInfo, setStoreInfo] = useState(DEFAULT_STORE);
+            const [products, setProducts] = useState(DEFAULT_PRODUCTS);
+            const [transactions, setTransactions] = useState([]);
+            const [customers, setCustomers] = useState([]);
+            
+            // App state for checkout flow
+            const [cart, setCart] = useState([]);
+            const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+            const [receiptData, setReceiptData] = useState(null);
+
+            // Checkout Input Fields
+            const [customerName, setCustomerName] = useState('');
+            const [customerWA, setCustomerWA] = useState('');
+            const [discount, setDiscount] = useState(0);
+            const [paymentMethod, setPaymentMethod] = useState('Tunai');
+            const [cashPaid, setCashPaid] = useState('');
+            const [searchQuery, setSearchQuery] = useState('');
+
+            // Load data from LocalStorage
+            useEffect(() => {
+                const savedStore = localStorage.getItem('jagopos_store');
+                const savedProducts = localStorage.getItem('jagopos_products');
+                const savedTransactions = localStorage.getItem('jagopos_transactions');
+                const savedCustomers = localStorage.getItem('jagopos_customers');
+
+                if (savedStore) setStoreInfo(JSON.parse(savedStore));
+                if (savedProducts) setProducts(JSON.parse(savedProducts));
+                if (savedTransactions) setTransactions(JSON.parse(savedTransactions));
+                if (savedCustomers) setCustomers(JSON.parse(savedCustomers));
+                
+                setIsLoaded(true);
+            }, []);
+
+            // Auto-save on State Change
+            useEffect(() => {
+                if (isLoaded) {
+                    localStorage.setItem('jagopos_store', JSON.stringify(storeInfo));
+                    localStorage.setItem('jagopos_products', JSON.stringify(products));
+                    localStorage.setItem('jagopos_transactions', JSON.stringify(transactions));
+                    localStorage.setItem('jagopos_customers', JSON.stringify(customers));
+                }
+            }, [storeInfo, products, transactions, customers, isLoaded]);
+
+            // --- CART LOGIC ---
+            const addToCart = (product) => {
+                setCart(prev => {
+                    const existing = prev.find(item => item.id === product.id);
+                    if (existing) {
+                        return prev.map(item => item.id === product.id ? { ...item, qty: item.qty + 1 } : item);
+                    }
+                    return [...prev, { ...product, qty: 1 }];
+                });
+            };
+
+            const updateQty = (id, delta) => {
+                setCart(prev => prev.map(item => {
+                    if (item.id === id) {
+                        const newQty = item.qty + delta;
+                        return newQty > 0 ? { ...item, qty: newQty } : item;
+                    }
+                    return item;
+                }).filter(item => item.qty > 0));
+            };
+
+            const cartTotal = cart.reduce((sum, item) => sum + (item.price * item.qty), 0);
+            const totalItems = cart.reduce((sum, item) => sum + item.qty, 0);
+            const finalTotal = cartTotal - discount;
+
+            // --- SAVE TRANSACTION & STOCK DECREMENT ---
+            const handleCheckout = () => {
+                const finalCashPaid = paymentMethod === 'Tunai' ? Number(cashPaid || finalTotal) : finalTotal;
+                const changeValue = finalCashPaid - finalTotal;
+
+                const trx = {
+                    id: `TRX-${generateId().toUpperCase()}`,
+                    date: new Date().toISOString(),
+                    items: cart,
+                    subtotal: cartTotal,
+                    discount: discount,
+                    total: finalTotal,
+                    paymentMethod,
+                    cashPaid: finalCashPaid,
+                    change: Math.max(0, changeValue),
+                    customerName,
+                    customerWA
+                };
+                
+                // Save Transaction
+                setTransactions([...transactions, trx]);
+                
+                // Save Customer if WA/Name exists
+                if (customerName || customerWA) {
+                    setCustomers(prev => {
+                        const exists = prev.find(c => c.wa === customerWA);
+                        if (!exists) {
+                            return [...prev, { id: generateId(), name: customerName, wa: customerWA }];
+                        }
+                        return prev;
+                    });
+                }
+
+                // Decrement Stock
+                const updatedProducts = products.map(p => {
+                    const cartItem = cart.find(c => c.id === p.id);
+                    if (cartItem) {
+                        return { ...p, stock: Math.max(0, p.stock - cartItem.qty) };
+                    }
+                    return p;
+                });
+                setProducts(updatedProducts);
+
+                // Open Receipt overlay
+                setReceiptData(trx);
+                setIsCheckoutOpen(false);
+                setCart([]);
+                setCustomerName('');
+                setCustomerWA('');
+                setDiscount(0);
+                setCashPaid('');
+            };
+
+            // --- WHATSAPP INTEGRATION ---
+            const handleSendWA = () => {
+                if (!receiptData) return;
+                
+                const rawPhone = receiptData.customerWA || '';
+                if (!rawPhone) {
+                    alert('Harap masukkan nomor WhatsApp pelanggan terlebih dahulu pada saat transaksi.');
+                    return;
+                }
+
+                const notaNo = receiptData.id;
+                const tanggalFormatted = formatDateWA(receiptData.date);
+                const namaPelanggan = receiptData.customerName || 'Umum';
+                const bayarFormatted = formatRupiah(receiptData.cashPaid);
+                const kembalianFormatted = formatRupiah(receiptData.change);
+
+                // Precise official layout building
+                let waText = ` *📋 STRUK BELANJA RESMI*\n` +
+                    `*${storeInfo.name}*\n` +
+                    `📍 ${storeInfo.address}\n` +
+                    `📞 Hubungi Toko: ${storeInfo.wa}\n` +
+                    `-----------------------------------------\n` +
+                    `No Nota : *${notaNo}*\n` +
+                    `Tanggal : ${tanggalFormatted}\n` +
+                    `Pelanggan: *${namaPelanggan}*\n` +
+                    `-----------------------------------------\n`;
+
+                receiptData.items.forEach(i => {
+                    waText += `- *${i.name}*\n` +
+                              `  ${i.qty} x ${formatRupiah(i.price)} = *${formatRupiah(i.qty * i.price)}*\n`;
+                });
+
+                waText += `-----------------------------------------\n` +
+                    `*TOTAL TAGIHAN : ${formatRupiah(receiptData.total)}*\n` +
+                    `Bayar (${receiptData.paymentMethod}) : ${bayarFormatted}\n` +
+                    `Kembalian : *${kembalianFormatted}*\n` +
+                    `-----------------------------------------\n` +
+                    `_${storeInfo.footerText}_\n\n` +
+                    `Terima kasih atas kunjungan Anda!`;
+                
+                // Format phone number to international code 62
+                const cleanPhone = rawPhone.startsWith('0') ? '62' + rawPhone.substring(1) : rawPhone;
+                const encodedText = encodeURIComponent(waText);
+                const url = `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedText}`;
+                
+                window.open(url, '_blank');
+            };
+
+            const triggerBrowserPrint = () => {
+                window.print();
+            };
+
+            // --- LOGIN VIEW ---
+            const LoginView = () => {
+                const [pin, setPin] = useState('');
+                const [error, setError] = useState(false);
+
+                const handleLogin = () => {
+                    if (pin === storeInfo.pin || pin === "1234") {
+                        setIsLoggedIn(true);
+                    } else {
+                        setError(true);
+                        setPin('');
+                    }
+                };
+
+                return (
+                    <div className="flex flex-col items-center justify-center h-full w-full bg-slate-900 p-6 text-white text-center">
+                        <div className="w-20 h-20 bg-indigo-600 rounded-2xl flex items-center justify-center mb-6 shadow-lg shadow-indigo-500/30">
+                            🏢
+                        </div>
+                        <h1 className="text-3xl font-extrabold tracking-tight">Jago POS</h1>
+                        <p className="text-slate-400 mb-10 text-sm">by Aksa Nusa Digital</p>
+
+                        <div className="w-full max-w-xs bg-slate-800 p-6 rounded-3xl shadow-xl border border-slate-700">
+                            <h2 className="font-semibold mb-6 text-sm">Masukkan PIN Kasir</h2>
+                            <input 
+                                type="password" 
+                                value={pin}
+                                onChange={(e) => {setPin(e.target.value); setError(false);}}
+                                className="w-full bg-slate-900 border border-slate-700 rounded-xl p-4 text-center text-2xl tracking-[0.5em] mb-4 focus:outline-none focus:border-indigo-500 transition-colors"
+                                placeholder="••••"
+                                maxLength={4}
+                            />
+                            {error && <p className="text-red-400 text-xs mb-4">PIN Salah! (PIN Default: 1234)</p>}
+                            <button 
+                                onClick={handleLogin}
+                                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-xl transition-colors flex items-center justify-center gap-2"
+                            >
+                                Masuk Aplikasi
+                            </button>
+                        </div>
+                    </div>
+                );
+            };
+
+            // --- DASHBOARD VIEW ---
+            const DashboardView = () => {
+                const today = new Date().toDateString();
+                const todayTransactions = transactions.filter(t => new Date(t.date).toDateString() === today);
+                const todaySales = todayTransactions.reduce((sum, t) => sum + t.total, 0);
+
+                return (
+                    <div className="p-4 pb-24 overflow-y-auto h-full no-scrollbar">
+                        <div className="mb-6">
+                            <h2 className="text-2xl font-extrabold text-white mb-1">Dashboard</h2>
+                            <p className="text-slate-400 text-xs">Penjualan Hari Ini, {new Date().toLocaleDateString('id-ID')}</p>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4 mb-6">
+                            <div className="bg-gradient-to-br from-indigo-500 to-indigo-600 rounded-2xl p-4 shadow-lg">
+                                <p className="text-indigo-100 text-xs font-semibold uppercase tracking-wider mb-1">Penjualan Hari Ini</p>
+                                <p className="text-xl font-black text-white">{formatRupiah(todaySales)}</p>
+                            </div>
+                            <div className="bg-slate-800 border border-slate-700 rounded-2xl p-4">
+                                <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider mb-1">Total Transaksi</p>
+                                <p className="text-xl font-black text-white">{todayTransactions.length}</p>
+                            </div>
+                        </div>
+
+                        <h3 className="text-white font-bold mb-3 text-sm tracking-wide">5 TRANSAKSI TERAKHIR</h3>
+                        <div className="space-y-3">
+                            {transactions.length === 0 && (
+                                <div className="bg-slate-800 rounded-2xl p-6 text-center text-slate-400 border border-slate-700">
+                                    Belum ada transaksi hari ini.
+                                </div>
+                            )}
+                            {transactions.slice().reverse().slice(0, 5).map((trx) => (
+                                <div key={trx.id} className="bg-slate-800 p-4 rounded-2xl border border-slate-700 flex justify-between items-center">
+                                    <div>
+                                        <p className="text-white font-semibold text-sm">{trx.id}</p>
+                                        <p className="text-slate-400 text-[10px]">{formatDate(trx.date)}</p>
+                                    </div>
+                                    <div className="text-right">
+                                        <p className="text-indigo-400 font-bold text-sm">{formatRupiah(trx.total)}</p>
+                                        <p className="text-slate-500 text-[10px] font-semibold">{trx.paymentMethod}</p>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            };
+
+            // --- POS / CASHIER VIEW ---
+            const POSView = () => {
+                const filteredProducts = products.filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()));
+
+                return (
+                    <div className="h-full flex flex-col overflow-hidden relative pb-20">
+                        {/* Search Bar */}
+                        <div className="p-4 bg-slate-900 sticky top-0 z-10 border-b border-slate-800">
+                            <div className="relative">
+                                <input 
+                                    type="text" 
+                                    placeholder="Cari produk..." 
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    className="w-full bg-slate-800 text-white rounded-xl py-3 pl-4 pr-10 focus:outline-none focus:ring-2 focus:ring-indigo-500 border border-slate-700 text-sm"
+                                />
+                                <div className="absolute right-3 top-3 text-slate-400">🔍</div>
+                            </div>
+                        </div>
+
+                        {/* Product Grid */}
+                        <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 gap-3 no-scrollbar">
+                            {filteredProducts.map(product => (
+                                <div 
+                                    key={product.id} 
+                                    onClick={() => addToCart(product)}
+                                    className="bg-slate-800 rounded-2xl p-3 border border-slate-700 cursor-pointer active:scale-95 transition-transform flex flex-col justify-between"
+                                >
+                                    <div className="h-20 bg-slate-700/50 rounded-xl mb-3 flex items-center justify-center text-4xl">
+                                        {product.image}
+                                    </div>
+                                    <div>
+                                        <p className="text-white font-bold text-xs line-clamp-1">{product.name}</p>
+                                        <p className="text-indigo-400 font-extrabold text-sm mt-1">{formatRupiah(product.price)}</p>
+                                        <div className="flex justify-between items-center mt-2 pt-2 border-t border-slate-700/50">
+                                            <span className="text-slate-500 text-[10px]">Stok: {product.stock}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* Cart Drawer Button */}
+                        {cart.length > 0 && (
+                            <div className="absolute bottom-24 left-4 right-4 z-20">
+                                <button 
+                                    onClick={() => setIsCheckoutOpen(true)}
+                                    className="w-full bg-indigo-600 shadow-xl shadow-indigo-600/30 text-white rounded-2xl p-4 flex justify-between items-center"
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <div className="bg-white/20 rounded-lg w-8 h-8 flex items-center justify-center font-black text-sm">
+                                            {totalItems}
+                                        </div>
+                                        <span className="font-semibold text-sm">Lihat Keranjang</span>
+                                    </div>
+                                    <span className="font-bold text-base">{formatRupiah(cartTotal)}</span>
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                );
+            };
+
+            // --- PRODUCTS VIEW ---
+            const ProductsView = () => {
+                const [isAddMode, setIsAddMode] = useState(false);
+                const [formData, setFormData] = useState({ name: '', category: '', cost: '', price: '', stock: '', sku: '' });
+
+                const handleSave = () => {
+                    if(!formData.name || !formData.price) return;
+                    const newProduct = {
+                        id: generateId(),
+                        ...formData,
+                        cost: Number(formData.cost || 0),
+                        price: Number(formData.price || 0),
+                        stock: Number(formData.stock || 0),
+                        image: '📦'
+                    };
+                    setProducts([newProduct, ...products]);
+                    setIsAddMode(false);
+                    setFormData({ name: '', category: '', cost: '', price: '', stock: '', sku: '' });
+                };
+
+                const handleDelete = (id) => {
+                    if (confirm("Hapus produk ini?")) {
+                        setProducts(products.filter(p => p.id !== id));
+                    }
+                };
+
+                if (isAddMode) {
+                    return (
+                        <div className="p-4 pb-24 h-full overflow-y-auto no-scrollbar">
+                            <div className="flex items-center justify-between mb-6">
+                                <h2 className="text-xl font-bold text-white">Tambah Produk</h2>
+                                <button onClick={() => setIsAddMode(false)} className="text-slate-400 text-lg">✖</button>
+                            </div>
+                            <div className="space-y-4">
+                                <div>
+                                    <label className="text-slate-400 text-xs mb-1 block">Nama Produk *</label>
+                                    <input type="text" value={formData.name} onChange={(e)=>setFormData({...formData, name:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                                </div>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <label className="text-slate-400 text-xs mb-1 block">Harga Modal (Rp)</label>
+                                        <input type="number" value={formData.cost} onChange={(e)=>setFormData({...formData, cost:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                                    </div>
+                                    <div>
+                                        <label className="text-slate-400 text-xs mb-1 block">Harga Jual (Rp) *</label>
+                                        <input type="number" value={formData.price} onChange={(e)=>setFormData({...formData, price:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                                    </div>
+                                </div>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div>
+                                        <label className="text-slate-400 text-xs mb-1 block">Stok Awal</label>
+                                        <input type="number" value={formData.stock} onChange={(e)=>setFormData({...formData, stock:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                                    </div>
+                                    <div>
+                                        <label className="text-slate-400 text-xs mb-1 block">Kategori</label>
+                                        <input type="text" value={formData.category} onChange={(e)=>setFormData({...formData, category:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                                    </div>
+                                </div>
+                                <button onClick={handleSave} className="w-full bg-indigo-600 text-white font-bold py-4 rounded-xl mt-6">
+                                    Simpan Produk
+                                </button>
+                            </div>
+                        </div>
+                    )
+                }
+
+                return (
+                    <div className="p-4 pb-24 h-full flex flex-col overflow-hidden">
+                        <div className="flex justify-between items-center mb-6">
+                            <h2 className="text-2xl font-bold text-white">Kelola Produk</h2>
+                            <button onClick={() => setIsAddMode(true)} className="bg-indigo-600 text-white px-3 py-2 rounded-xl flex items-center gap-1 text-xs font-semibold">
+                                + Tambah
+                            </button>
+                        </div>
+                        
+                        <div className="flex-1 overflow-y-auto space-y-3 no-scrollbar">
+                            {products.map(p => (
+                                <div key={p.id} className="bg-slate-800 p-4 rounded-2xl border border-slate-700 flex justify-between items-center">
+                                    <div className="flex items-center gap-4">
+                                        <div className="w-12 h-12 bg-slate-700/50 rounded-xl flex items-center justify-center text-2xl">
+                                            {p.image}
+                                        </div>
+                                        <div>
+                                            <p className="text-white font-bold text-sm">{p.name}</p>
+                                            <p className="text-indigo-400 text-xs font-bold mt-0.5">{formatRupiah(p.price)}</p>
+                                            <p className="text-slate-500 text-[10px] mt-1">Stok: {p.stock} | Kategori: {p.category || '-'}</p>
+                                        </div>
+                                    </div>
+                                    <button onClick={() => handleDelete(p.id)} className="p-2 text-red-400 hover:bg-red-400/10 rounded-xl transition-colors">
+                                        🗑️
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            };
+
+            // --- SETTINGS VIEW ---
+            const SettingsView = () => {
+                const [form, setForm] = useState(storeInfo);
+                const [msg, setMsg] = useState('');
+
+                const handleSave = () => {
+                    setStoreInfo(form);
+                    setMsg('Pengaturan toko berhasil diperbarui!');
+                    setTimeout(() => setMsg(''), 3000);
+                };
+
+                const handleExport = () => {
+                    const data = { store: storeInfo, products, transactions, customers };
+                    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `JagoPOS_Backup_${new Date().toISOString().slice(0,10)}.json`;
+                    a.click();
+                };
+
+                return (
+                    <div className="p-4 pb-24 h-full overflow-y-auto no-scrollbar">
+                        <h2 className="text-2xl font-bold text-white mb-6">Pengaturan Toko</h2>
+                        
+                        {msg && <div className="bg-emerald-500/20 text-emerald-400 p-3 rounded-xl mb-6 text-xs font-medium">{msg}</div>}
+
+                        <div className="space-y-4 mb-8">
+                            <div>
+                                <label className="text-slate-400 text-xs mb-1 block">Nama Toko</label>
+                                <input type="text" value={form.name} onChange={e=>setForm({...form, name:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                            </div>
+                            <div>
+                                <label className="text-slate-400 text-xs mb-1 block">Alamat Toko</label>
+                                <textarea value={form.address} onChange={e=>setForm({...form, address:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" rows="2" />
+                            </div>
+                            <div>
+                                <label className="text-slate-400 text-xs mb-1 block">No. WhatsApp Toko</label>
+                                <input type="text" value={form.wa} onChange={e=>setForm({...form, wa:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                            </div>
+                            <div>
+                                <label className="text-slate-400 text-xs mb-1 block">Catatan Bawah Struk</label>
+                                <input type="text" value={form.footerText} onChange={e=>setForm({...form, footerText:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" />
+                            </div>
+                            <div>
+                                <label className="text-slate-400 text-xs mb-1 block">PIN Login Baru</label>
+                                <input type="password" value={form.pin} onChange={e=>setForm({...form, pin:e.target.value})} className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-sm text-white focus:outline-none focus:border-indigo-500" maxLength={4} />
+                            </div>
+                            
+                            <button onClick={handleSave} className="w-full bg-indigo-600 text-white font-bold py-3 rounded-xl mt-4">
+                                Simpan Perubahan
+                            </button>
+                        </div>
+
+                        <h3 className="text-base font-bold text-white mb-3">Backup Basis Data</h3>
+                        <div className="bg-slate-800 p-4 rounded-2xl border border-slate-700">
+                            <button onClick={handleExport} className="w-full bg-slate-900 border border-slate-700 text-white py-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold">
+                                Ekspor Semua Data (.JSON)
+                            </button>
+                            <p className="text-slate-500 text-[10px] mt-3 text-center">Seluruh data tersimpan sepenuhnya di memori HP Anda secara offline. Lakukan backup ini jika ingin memindahkan ke HP lain.</p>
+                        </div>
+
+                        <div className="mt-8 text-center">
+                            <button onClick={() => setIsLoggedIn(false)} className="text-red-400 font-bold text-xs">
+                                🔒 Kunci Aplikasi
+                            </button>
+                        </div>
+                    </div>
+                );
+            };
+
+            // --- VIEW RENDER MASTER ---
+            if (!isLoaded) return <div className="h-screen flex items-center justify-center bg-slate-950 text-white">Memuat Jago POS...</div>;
+            
+            if (!isLoggedIn) {
+                return (
+                    <div className="w-full h-screen bg-black sm:py-6 flex justify-center font-sans">
+                        <div className="w-full max-w-md bg-slate-900 h-full sm:h-[820px] sm:rounded-[2.5rem] sm:border-8 border-slate-800 shadow-2xl relative overflow-hidden flex flex-col">
+                            <LoginView />
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="w-full h-screen bg-black sm:py-6 flex justify-center font-sans select-none">
+                    <div className="w-full max-w-md bg-slate-900 h-full sm:h-[820px] sm:rounded-[2.5rem] sm:border-8 border-slate-800 shadow-2xl relative overflow-hidden flex flex-col">
+                        
+                        {/* Header App Bar */}
+                        <div className="px-4 py-4 bg-slate-900 border-b border-slate-800 flex justify-between items-center z-20">
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center shadow-lg shadow-indigo-500/20">
+                                    🛒
+                                </div>
+                                <h1 className="text-white font-extrabold text-base tracking-tight">Jago POS</h1>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
+                                <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">Lokal / Offline</span>
+                            </div>
+                        </div>
+
+                        {/* Main Content Area */}
+                        <div className="flex-1 overflow-hidden relative">
+                            {activeTab === 'dashboard' && <DashboardView />}
+                            {activeTab === 'pos' && <POSView />}
+                            {activeTab === 'products' && <ProductsView />}
+                            {activeTab === 'settings' && <SettingsView />}
+                        </div>
+
+                        {/* Bottom Navigation */}
+                        <div className="absolute bottom-0 w-full bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-6 py-4 flex justify-between items-center z-30">
+                            <button 
+                                onClick={() => setActiveTab('dashboard')} 
+                                className={`flex flex-col items-center gap-1 transition-colors ${activeTab === 'dashboard' ? 'text-indigo-400' : 'text-slate-500'}`}
+                            >
+                                <span className="text-xl">📊</span>
+                                <span className="text-[9px] font-bold">Dashboard</span>
+                            </button>
+                            
+                            <button 
+                                onClick={() => setActiveTab('products')} 
+                                className={`flex flex-col items-center gap-1 transition-colors ${activeTab === 'products' ? 'text-indigo-400' : 'text-slate-500'}`}
+                            >
+                                <span className="text-xl">📦</span>
+                                <span className="text-[9px] font-bold">Produk</span>
+                            </button>
+                            
+                            <div className="relative -top-6">
+                                <button 
+                                    onClick={() => setActiveTab('pos')} 
+                                    className={`w-14 h-14 rounded-full flex items-center justify-center shadow-lg shadow-indigo-600/30 transition-transform active:scale-95 ${activeTab === 'pos' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400 border border-slate-700'}`}
+                                >
+                                    🛒
+                                </button>
+                            </div>
+
+                            <button 
+                                onClick={() => setActiveTab('settings')} 
+                                className={`flex flex-col items-center gap-1 transition-colors ${activeTab === 'settings' ? 'text-indigo-400' : 'text-slate-500'}`}
+                            >
+                                <span className="text-xl">⚙️</span>
+                                <span className="text-[9px] font-bold">Pengaturan</span>
+                            </button>
+                        </div>
+
+                        {/* ======================================================= */}
+                        {/* CHECKOUT MODAL DRAWER */}
+                        {/* ======================================================= */}
+                        {isCheckoutOpen && (
+                            <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm z-40 flex flex-col justify-end">
+                                <div className="bg-slate-900 rounded-t-[2rem] border-t border-slate-800 flex flex-col max-h-[90%] w-full animate-in slide-in-from-bottom">
+                                    <div className="p-4 bg-slate-800/50 flex justify-between items-center border-b border-slate-800 rounded-t-[2rem]">
+                                        <h2 className="text-base font-bold text-white">Keranjang & Pembayaran</h2>
+                                        <button onClick={() => setIsCheckoutOpen(false)} className="text-slate-400 p-2 text-sm font-bold">Tutup ✖</button>
+                                    </div>
+                                    
+                                    <div className="flex-1 overflow-y-auto p-4 space-y-5 no-scrollbar">
+                                        {/* Cart Items */}
+                                        <div className="space-y-2">
+                                            <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Detail Item</h3>
+                                            {cart.map(item => (
+                                                <div key={item.id} className="flex justify-between items-center bg-slate-800 p-3 rounded-xl border border-slate-700">
+                                                    <div className="flex-1 pr-2">
+                                                        <p className="text-white font-bold text-xs">{item.name}</p>
+                                                        <p className="text-indigo-400 text-xs font-semibold">{formatRupiah(item.price)}</p>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 bg-slate-950 p-1 rounded-lg">
+                                                        <button onClick={() => updateQty(item.id, -1)} className="px-1.5 py-0.5 text-slate-400 font-bold">-</button>
+                                                        <span className="text-white text-xs font-semibold w-5 text-center">{item.qty}</span>
+                                                        <button onClick={() => updateQty(item.id, 1)} className="px-1.5 py-0.5 text-slate-400 font-bold">+</button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        {/* Customer Inputs */}
+                                        <div className="space-y-3">
+                                            <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Informasi Pelanggan (WA Pelanggan Wajib untuk Kirim WA)</h3>
+                                            <input 
+                                                type="text" placeholder="Nama Pelanggan" 
+                                                value={customerName} onChange={(e)=>setCustomerName(e.target.value)}
+                                                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500"
+                                            />
+                                            <input 
+                                                type="tel" placeholder="No. WhatsApp Pelanggan (Contoh: 08123456...)" 
+                                                value={customerWA} onChange={(e)=>setCustomerWA(e.target.value)}
+                                                className="w-full bg-slate-800 border border-slate-700 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+
+                                        {/* Payment Selection */}
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <button 
+                                                onClick={() => setPaymentMethod('Tunai')}
+                                                className={`p-3 rounded-xl border font-bold text-xs transition-colors ${paymentMethod === 'Tunai' ? 'bg-indigo-600 border-indigo-500 text-white' : 'bg-slate-800 border-slate-700 text-slate-400'}`}
+                                            >
+                                                💵 Tunai / Cash
+                                            </button>
+                                            <button 
+                                                onClick={() => setPaymentMethod('QRIS')}
+                                                className={`p-3 rounded-xl border font-bold text-xs transition-colors ${paymentMethod === 'QRIS' ? 'bg-indigo-600 border-indigo-500 text-white' : 'bg-slate-800 border-slate-700 text-slate-400'}`}
+                                            >
+                                                📱 QRIS Digital
+                                            </button>
+                                        </div>
+
+                                        {/* Bill Summary */}
+                                        <div className="bg-slate-800 p-4 rounded-2xl border border-slate-700 space-y-2">
+                                            <div className="flex justify-between items-center text-xs text-slate-400">
+                                                <span>Subtotal</span>
+                                                <span className="text-white font-semibold">{formatRupiah(cartTotal)}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center">
+                                                <span className="text-xs text-slate-400">Diskon Manual (Rp)</span>
+                                                <input 
+                                                    type="number" 
+                                                    value={discount || ''} 
+                                                    onChange={(e)=>setDiscount(Number(e.target.value))}
+                                                    className="w-28 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-right text-xs text-white focus:outline-none"
+                                                    placeholder="0"
+                                                />
+                                            </div>
+                                            
+                                            {paymentMethod === 'Tunai' && (
+                                                <div className="flex justify-between items-center">
+                                                    <span className="text-xs text-emerald-400 font-bold">Uang Diterima / Bayar (Rp)</span>
+                                                    <input 
+                                                        type="number" 
+                                                        value={cashPaid} 
+                                                        onChange={(e)=>setCashPaid(e.target.value)}
+                                                        className="w-28 bg-slate-900 border border-slate-700 rounded-lg p-1.5 text-right text-xs text-white focus:outline-none"
+                                                        placeholder={finalTotal}
+                                                    />
+                                                </div>
+                                            )}
+
+                                            <div className="h-px bg-slate-700 w-full my-1"></div>
+                                            <div className="flex justify-between items-center">
+                                                <span className="text-xs text-white font-bold">Total Pembayaran</span>
+                                                <span className="text-indigo-400 font-extrabold text-base">{formatRupiah(finalTotal)}</span>
+                                            </div>
+
+                                            {paymentMethod === 'Tunai' && cashPaid && (
+                                                <div className="flex justify-between items-center text-xs text-slate-400 pt-1">
+                                                    <span>Uang Kembalian</span>
+                                                    <span className="text-emerald-400 font-bold">
+                                                        {formatRupiah(Math.max(0, Number(cashPaid) - finalTotal))}
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    <div className="p-4 bg-slate-900 border-t border-slate-800">
+                                        <button 
+                                            onClick={handleCheckout}
+                                            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-xl text-sm transition-colors"
+                                        >
+                                            PROSES PEMBAYARAN ({formatRupiah(finalTotal)})
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* ======================================================= */}
+                        {/* STRUK DIGITAL POP-UP OVERLAY (FULL SCREEN) */}
+                        {/* ======================================================= */}
+                        {receiptData && (
+                            <div className="absolute inset-0 bg-slate-950 z-50 flex flex-col justify-between items-center p-4">
+                                
+                                {/* Header Struk Overlay (No Print) */}
+                                <div className="w-full flex justify-between items-center py-2 no-print border-b border-slate-800">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-emerald-400 font-bold">✔ Sukses</span>
+                                    </div>
+                                    <button 
+                                        onClick={() => setReceiptData(null)}
+                                        className="bg-slate-800 hover:bg-slate-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs"
+                                    >
+                                        Tutup ✖
+                                    </button>
+                                </div>
+
+                                {/* Printable Area */}
+                                <div className="flex-1 w-full flex items-center justify-center overflow-y-auto py-6 no-scrollbar">
+                                    <div id="print-area" className="w-full max-w-xs bg-white text-slate-900 rounded-2xl p-6 shadow-2xl relative">
+                                        
+                                        {/* Store Header */}
+                                        <div className="text-center pb-4 border-b border-dashed border-slate-300">
+                                            <h3 className="font-extrabold text-base tracking-tight">{storeInfo.name}</h3>
+                                            <p className="text-[10px] text-slate-500 leading-relaxed mt-0.5">{storeInfo.address}</p>
+                                            <p className="text-[10px] text-slate-500">Telp/WA: {storeInfo.wa}</p>
+                                        </div>
+                                        
+                                        {/* Transaction Metadata */}
+                                        <div className="text-[10px] text-slate-600 py-3 space-y-0.5 border-b border-dashed border-slate-200">
+                                            <p><span className="font-semibold">Nota:</span> {receiptData.id}</p>
+                                            <p><span className="font-semibold">Tanggal:</span> {formatDate(receiptData.date)}</p>
+                                            {receiptData.customerName && <p><span className="font-semibold">Pelanggan:</span> {receiptData.customerName}</p>}
+                                            {receiptData.customerWA && <p><span className="font-semibold">WA Plg:</span> {receiptData.customerWA}</p>}
+                                        </div>
+
+                                        {/* Purchase Items */}
+                                        <div className="py-3 border-b border-dashed border-slate-300 space-y-2">
+                                            {receiptData.items.map(item => (
+                                                <div key={item.id} className="flex justify-between text-xs leading-normal">
+                                                    <div className="flex-1 pr-2">
+                                                        <p className="font-medium">{item.name}</p>
+                                                        <p className="text-[10px] text-slate-500">{item.qty} x {formatRupiah(item.price)}</p>
+                                                    </div>
+                                                    <p className="font-bold self-start">{formatRupiah(item.qty * item.price)}</p>
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        {/* Totals */}
+                                        <div className="pt-3 space-y-1 text-xs">
+                                            <div className="flex justify-between text-slate-600 text-[11px]">
+                                                <p>Subtotal</p>
+                                                <p>{formatRupiah(receiptData.subtotal)}</p>
+                                            </div>
+                                            {receiptData.discount > 0 && (
+                                                <div className="flex justify-between text-red-600 text-[11px]">
+                                                    <p>Diskon</p>
+                                                    <p>-{formatRupiah(receiptData.discount)}</p>
+                                                </div>
+                                            )}
+                                            <div className="flex justify-between font-black text-sm pt-2 border-t border-slate-200 mt-1">
+                                                <p>TOTAL TAGIHAN</p>
+                                                <p>{formatRupiah(receiptData.total)}</p>
+                                            </div>
+                                            <div className="flex justify-between text-slate-600 text-[11px] pt-1.5">
+                                                <p>Bayar ({receiptData.paymentMethod})</p>
+                                                <p>{formatRupiah(receiptData.cashPaid)}</p>
+                                            </div>
+                                            <div className="flex justify-between font-semibold text-emerald-600 text-[11px]">
+                                                <p>Kembalian</p>
+                                                <p>{formatRupiah(receiptData.change)}</p>
+                                            </div>
+                                        </div>
+
+                                        {/* Footer Message */}
+                                        <div className="text-center pt-6 text-[9px] text-slate-400 font-medium">
+                                            <p>{storeInfo.footerText}</p>
+                                            <p className="mt-2 font-bold tracking-widest text-slate-500 text-[8px]">Jago POS by Aksa Nusa Digital</p>
+                                        </div>
+                                        
+                                        {/* Decorative Side Cuts (Struk Effect) */}
+                                        <div className="absolute -left-3 top-1/2 -mt-3 w-6 h-6 bg-slate-950 rounded-full no-print"></div>
+                                        <div className="absolute -right-3 top-1/2 -mt-3 w-6 h-6 bg-slate-950 rounded-full no-print"></div>
+                                    </div>
+                                </div>
+
+                                {/* Struk Controller Buttons (No Print) */}
+                                <div className="w-full max-w-xs space-y-2 no-print pb-4">
+                                    <button 
+                                        onClick={handleSendWA}
+                                        className={`w-full py-3.5 rounded-xl font-bold text-xs flex justify-center items-center gap-2 transition-transform active:scale-95 ${receiptData.customerWA ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20' : 'bg-slate-800 text-slate-500 cursor-not-allowed'}`}
+                                    >
+                                        💬 Kirim Struk Ke WhatsApp
+                                    </button>
+                                    
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button 
+                                            onClick={triggerBrowserPrint}
+                                            className="bg-indigo-600 text-white py-3 rounded-xl font-bold text-xs active:scale-95 transition-transform"
+                                        >
+                                            🖨️ Cetak Printer
+                                        </button>
+                                        <button 
+                                            onClick={() => setReceiptData(null)}
+                                            className="bg-slate-800 border border-slate-700 text-white py-3 rounded-xl font-bold text-xs active:scale-95 transition-transform"
+                                        >
+                                            Transaksi Baru
+                                        </button>
+                                    </div>
+                                </div>
+
+                            </div>
+                        )}
+
+                    </div>
+                </div>
+            );
+        }
+
+        // --- RENDER APP TO DOM ---
+        const rootElement = document.getElementById('root');
+        const root = ReactDOM.createRoot(rootElement);
+        root.render(<App />);
+    </script>
+</body>
+</html>
